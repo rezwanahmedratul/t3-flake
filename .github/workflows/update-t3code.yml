@@ -1,0 +1,201 @@
+name: Update T3 Code
+on:
+  schedule:
+    # Poll hourly, independent of upstream's release schedule.
+    - cron: "37 * * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel to update"
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - stable
+          - nightly
+permissions:
+  contents: read
+concurrency:
+  group: update-t3code
+  cancel-in-progress: true
+jobs:
+  check-update:
+    name: Check upstream releases
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.latest.outputs.changed }}
+      stable_changed: ${{ steps.latest.outputs.stable_changed }}
+      nightly_changed: ${{ steps.latest.outputs.nightly_changed }}
+      stable_version: ${{ steps.latest.outputs.stable_version }}
+      nightly_version: ${{ steps.latest.outputs.nightly_version }}
+      commit_message: ${{ steps.latest.outputs.commit_message }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+      - name: Test release selection
+        run: python3 -B -m unittest discover -s tests
+      - name: Generate updated sources.json
+        id: latest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ inputs.channel || 'all' }}
+          SOURCES_FILE: sources.json
+          RELEASE_NOTES_DIR: release-notes
+        run: |
+          set -euo pipefail
+          bash scripts/update.sh > sources.json.new
+
+          changed=false
+          changes=()
+          for channel in stable nightly; do
+            new_ver="$(jq -r --arg c "${channel}" '.[$c].version' sources.json.new)"
+            if [[ -z "${new_ver}" || "${new_ver}" == "null" ]]; then
+              echo "Failed to read ${channel} version from generated sources.json." >&2
+              exit 1
+            fi
+            echo "${channel}_version=${new_ver}" >>"${GITHUB_OUTPUT}"
+
+            old_obj="$(jq -c --arg c "${channel}" '.[$c]' sources.json)"
+            new_obj="$(jq -c --arg c "${channel}" '.[$c]' sources.json.new)"
+            if [[ "${old_obj}" == "${new_obj}" ]]; then
+              echo "${channel}_changed=false" >>"${GITHUB_OUTPUT}"
+            else
+              echo "${channel}_changed=true" >>"${GITHUB_OUTPUT}"
+              changed=true
+              changes+=("${channel} to ${new_ver}")
+            fi
+          done
+
+          mv sources.json.new sources.json
+          echo "changed=${changed}" >>"${GITHUB_OUTPUT}"
+
+          if [[ "${changed}" == "true" ]]; then
+            msg="update: t3code $(IFS=', '; echo "${changes[*]}")"
+            echo "commit_message=${msg}" >>"${GITHUB_OUTPUT}"
+            echo "${msg}"
+          else
+            echo "Up to date"
+          fi
+      - name: Upload updated sources.json
+        if: steps.latest.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: updated-sources
+          path: |
+            sources.json
+            release-notes
+          if-no-files-found: error
+  build:
+    name: Build updated packages (${{ matrix.os }})
+    needs: check-update
+    if: needs.check-update.outputs.changed == 'true'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+      - name: Download updated sources.json
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: updated-sources
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Configure Cachix (optional)
+        if: vars.CACHIX_CACHE != ''
+        uses: cachix/cachix-action@v15
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Check flake evaluation
+        if: matrix.os == 'ubuntu-latest'
+        run: nix flake check --all-systems --no-build
+      - name: Build stable packages
+        if: needs.check-update.outputs.stable_changed == 'true'
+        run: |
+          nix build .#t3code .#t3 -L
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            nix build .#t3code-appimage -L
+          fi
+      - name: Build nightly packages
+        if: needs.check-update.outputs.nightly_changed == 'true'
+        run: |
+          nix build .#t3code-nightly .#t3-nightly -L
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            nix build .#t3code-nightly-appimage -L
+          fi
+  open-pr:
+    name: Open update pull request
+    needs:
+      - check-update
+      - build
+    if: needs.check-update.outputs.changed == 'true'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+      - name: Download updated sources.json
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: updated-sources
+      - name: Build PR body
+        id: body
+        run: |
+          set -euo pipefail
+          {
+            echo "Automated T3 Code release update (verified on Linux x86_64, Linux arm64, and macOS arm64)."
+            echo ""
+            for channel in stable nightly; do
+              if [[ -f "release-notes/${channel}.md" ]]; then
+                ver="$(jq -r --arg c "${channel}" '.[$c].version' sources.json)"
+                url="$(cat "release-notes/${channel}.url")"
+                echo "### ${channel}: ${ver}"
+                echo ""
+                echo "Upstream release: ${url}"
+                echo ""
+                if [[ -s "release-notes/${channel}.md" ]]; then
+                  cat "release-notes/${channel}.md"
+                else
+                  echo "_No upstream release notes provided._"
+                fi
+                echo ""
+              fi
+            done
+          } > /tmp/pr-body.md
+      - name: Create update pull request
+        id: create-pr
+        uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: "${{ needs.check-update.outputs.commit_message }}"
+          title: "${{ needs.check-update.outputs.commit_message }}"
+          body-path: /tmp/pr-body.md
+          branch: automated/t3code-update
+          delete-branch: true
+          add-paths: sources.json
+      - name: Enable auto-merge (optional)
+        if: vars.AUTO_MERGE == 'true' && steps.create-pr.outputs.pull-request-url != ''
+        run: gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

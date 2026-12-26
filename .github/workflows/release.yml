@@ -1,0 +1,60 @@
+name: Cut Rollback Releases
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - sources.json
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    name: Tag & publish channel releases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+      - name: Create GitHub Releases for new channel versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          for channel in stable nightly; do
+            version="$(jq -r --arg c "${channel}" '.[$c].version' sources.json)"
+            tag="${channel}-${version}"
+
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              echo "Release ${tag} already exists, skipping."
+              continue
+            fi
+
+            notes_file="$(mktemp)"
+            {
+              echo "Rollback-friendly flake snapshot for T3 Code **${channel}** \`${version}\`."
+              echo ""
+              echo "Pin this version:"
+              echo '```nix'
+              echo "t3code.url = \"github:${REPO_OWNER}/${REPO_NAME}/${tag}\";"
+              echo '```'
+              echo ""
+              echo "Upstream release: https://github.com/pingdotgg/t3code/releases/tag/v${version}"
+            } >"${notes_file}"
+
+            prerelease_args=()
+            if [[ "${channel}" == "nightly" ]]; then
+              prerelease_args+=(--prerelease)
+            fi
+
+            gh release create "${tag}" \
+              --target "${GITHUB_SHA}" \
+              --title "T3 Code ${channel} ${version}" \
+              --notes-file "${notes_file}" \
+              "${prerelease_args[@]}"
+
+            rm -f "${notes_file}"
+          done
