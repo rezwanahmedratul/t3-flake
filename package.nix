@@ -145,6 +145,7 @@
 
           install -Dm444 ${appimageContents}/t3code.desktop ${desktopPath}
           cp -R ${appimageContents}/usr/share/icons/hicolor "$out/share/icons/hicolor"
+          chmod -R u+w "$out/share/icons/hicolor"
 
           grep -q '^Exec=' ${desktopPath}
           sed -i 's/^Exec=.*/Exec=t3code %U/' ${desktopPath}
