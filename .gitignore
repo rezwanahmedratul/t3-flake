@@ -1,0 +1,4 @@
+/result*
+/release-notes/
+__pycache__/
+*.pyc
