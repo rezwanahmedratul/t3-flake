@@ -161,12 +161,19 @@ jobs:
           name: updated-sources
       - name: Build PR body
         id: body
+        env:
+          STABLE_CHANGED: ${{ needs.check-update.outputs.stable_changed }}
+          NIGHTLY_CHANGED: ${{ needs.check-update.outputs.nightly_changed }}
         run: |
           set -euo pipefail
           {
             echo "Automated T3 Code release update (verified on Linux x86_64, Linux arm64, and macOS arm64)."
             echo ""
             for channel in stable nightly; do
+              changed_var="${channel^^}_CHANGED"
+              if [[ "${!changed_var}" != "true" ]]; then
+                continue
+              fi
               if [[ -f "release-notes/${channel}.md" ]]; then
                 ver="$(jq -r --arg c "${channel}" '.[$c].version' sources.json)"
                 url="$(cat "release-notes/${channel}.url")"

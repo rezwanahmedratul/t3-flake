@@ -151,7 +151,8 @@ write_release_notes() {
   fi
 
   mkdir -p "${RELEASE_NOTES_DIR}"
-  jq -r '.body // ""' <<<"${release_json}" >"${RELEASE_NOTES_DIR}/${channel}.md"
+  # Neutralize GitHub @mentions so copied upstream changelogs do not ping contributors.
+  jq -r '(.body // "") | gsub("(?<![A-Za-z0-9_`/])@(?=[A-Za-z0-9])"; "")' <<<"${release_json}" >"${RELEASE_NOTES_DIR}/${channel}.md"
   jq -r '.html_url // ""' <<<"${release_json}" >"${RELEASE_NOTES_DIR}/${channel}.url"
 }
 
