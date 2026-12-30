@@ -180,6 +180,23 @@ print((root / "releases.json").read_text())
         self.assertEqual(data["stable"]["desktop"]["x86_64-linux"]["file"], "T3-Code-1.0.0-x86_64.AppImage")
         self.assertEqual(data["nightly"]["desktop"]["aarch64-linux"]["file"], "T3-Code-1.0.1-nightly.20260923.2-arm64.AppImage")
 
+    def test_sanitizes_mentions_in_release_notes(self):
+        stable = release("1.0.0")
+        stable["body"] = (
+            "* fix: thing by @alice and (@bob) from @org/team\n"
+            "@leading-user email user@example.com "
+            "url https://example.com/@author/post code `@keep`"
+        )
+        nightly = release("1.0.1-nightly.20260923.2")
+        result, notes = self.run_update([stable, nightly])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            notes["stable.md"],
+            "* fix: thing by alice and (bob) from org/team\n"
+            "leading-user email user@example.com "
+            "url https://example.com/@author/post code `@keep`\n",
+        )
+
     def test_missing_channel_or_api_failure_aborts_cleanly(self):
         for releases, fail_api in [([release("1.0.0")], False), ([], True)]:
             result, notes = self.run_update(releases, fail_api=fail_api)
