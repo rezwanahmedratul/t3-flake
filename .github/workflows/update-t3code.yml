@@ -194,6 +194,8 @@ jobs:
         id: create-pr
         uses: peter-evans/create-pull-request@v8
         with:
+          # Use a fine-grained PAT (if set) so pull_request CI runs without manual approval.
+          token: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
           commit-message: "${{ needs.check-update.outputs.commit_message }}"
           title: "${{ needs.check-update.outputs.commit_message }}"
           body-path: /tmp/pr-body.md
@@ -205,4 +207,4 @@ jobs:
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
